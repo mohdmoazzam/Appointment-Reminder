@@ -31,10 +31,21 @@ export interface OnlineBookingReceivedPayload extends NotificationPayload {
   when: string;
 }
 
+export interface AppointmentReminderPayload extends NotificationPayload {
+  appointment_id: string;
+  customer_first_name: string;
+  business_name: string;
+  service_name: string;
+  staff_name: string;
+  /** e.g. "Mon, Nov 2 at 10:30 AM", in the business's time zone. */
+  when: string;
+}
+
 /** Each event's payload. Every NotificationEventsEnum value needs an entry (checked below). */
 export interface NotificationEventPayloadMap {
   [NotificationEventsEnum.STAFF_INVITE]: StaffInvitePayload;
   [NotificationEventsEnum.ONLINE_BOOKING_RECEIVED]: OnlineBookingReceivedPayload;
+  [NotificationEventsEnum.APPOINTMENT_REMINDER]: AppointmentReminderPayload;
 }
 
 export type NotificationEventType = keyof NotificationEventPayloadMap;
@@ -47,11 +58,14 @@ export const ALL_EVENTS_HAVE_PAYLOADS: [EventsWithoutPayload] extends [never] ? 
 
 /**
  * Who to notify. Signed-in users: give user_id, email and name. Anonymous people (e.g. someone
- * invited who has no account yet): give only email and name.
+ * invited who has no account yet): give only email and name. Customers (SMS/WhatsApp): give
+ * phone and name.
  */
 export interface NotificationRecipient {
   user_id?: string;
   email?: string | null;
+  /** E.164, e.g. "+919876543210" (Helper.normalizePhone of a number with its country code). */
+  phone?: string | null;
   name?: string | null;
 }
 
@@ -59,6 +73,8 @@ export interface QueueNotificationInput<E extends NotificationEventType> {
   event: E;
   payload: NotificationEventPayloadMap[E];
   recipients: NotificationRecipient[];
+  /** Only these of the event's channels (NotificationChannelsForEvent); all of them by default. */
+  channels?: notification_channel[];
   /** Required for in-app notifications (they belong to a business). */
   business_id?: string;
   /** Unique per real-world occurrence, e.g. `staff_invite:<invite id>`; repeats are ignored. */
@@ -77,6 +93,15 @@ export interface QueuedNotification {
 /** BullMQ job data on each channel queue. */
 export interface NotificationJobData {
   delivery_id: string;
+}
+
+/** BullMQ job data for a delayed appointment reminder (REMINDER_QUEUE). */
+export interface AppointmentReminderJobData {
+  appointment_id: string;
+  /** The start time the reminder was scheduled for (ISO); a rescheduled appointment no longer matches. */
+  starts_at: string;
+  /** How long before the start it goes out. */
+  offset_minutes: number;
 }
 
 // --- In-app notifications API -----------------------------------------------------------------

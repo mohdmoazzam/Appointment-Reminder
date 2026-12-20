@@ -13,6 +13,7 @@ import type {
 import { PageDto, PageMetaDto, type PageOptionsDto } from '../common/dtos/common.dto.js';
 import { Helper } from '../common/helper.js';
 import { CustomersService } from '../customers/customers.service.js';
+import { ReminderSchedulerService } from '../reminders/reminder-scheduler.service.js';
 import { AvailabilityService, type Slot } from './availability.service.js';
 
 /** Name of the database's exclusion constraint against double bookings (see the migration). */
@@ -53,9 +54,14 @@ export class AppointmentsService {
     private readonly prisma: PrismaService,
     private readonly availability: AvailabilityService,
     private readonly customers: CustomersService,
+    private readonly reminders: ReminderSchedulerService,
   ) {}
 
-  /** Free start times for a service on a day (dashboard: past times included, for the record). */
+  /**
+   * Free start times for a service on a day, from now on. Past appointments can still be
+   * recorded by typing a time ("book outside working hours"), since dashboard bookings don't
+   * require a future time.
+   */
   async findSlots(business_id: string, query: AvailabilityQueryDto) {
     const slots = await this.availability.findSlots({
       business_id,
@@ -63,6 +69,7 @@ export class AppointmentsService {
       date: query.date,
       staff_id: query.staff_id,
       ignore_appointment_id: query.ignore_appointment_id,
+      not_before: Helper.getCurrentTimestamp(),
     });
     return paginateSlots(slots, query);
   }
@@ -154,6 +161,7 @@ export class AppointmentsService {
         },
         include: appointmentInclude,
       });
+      await this.reminders.schedule(appointment);
       return toAppointmentResponse(appointment);
     } catch (error) {
       // Another booking for the same time committed between our check and this insert.
@@ -195,6 +203,10 @@ export class AppointmentsService {
         data: { staff_id, starts_at, ends_at },
         include: appointmentInclude,
       });
+      if (appointment.starts_at.getTime() !== current.starts_at.getTime()) {
+        await this.reminders.unschedule(current);
+        await this.reminders.schedule(appointment);
+      }
       return toAppointmentResponse(appointment);
     } catch (error) {
       if (Helper.isConstraintViolation(error, NO_OVERLAP_CONSTRAINT)) throw new ConflictException(SLOT_TAKEN);
@@ -230,6 +242,7 @@ export class AppointmentsService {
       },
     });
     if (count === 0) throw new ConflictException('The appointment was changed by someone else. Please reload.');
+    if (dto.status === 'cancelled') await this.reminders.unschedule(current);
     return this.get(business_id, current.id);
   }
 

@@ -21,7 +21,7 @@ export class AssetsService {
     const mime_type = detectFileType(file.buffer);
     if (!mime_type) throw new BadRequestException('file must be a PNG, JPEG, WebP or PDF');
 
-    const stored = await this.storage.upload(file.buffer, auth.business_id);
+    const stored = await this.storage.upload({ data: file.buffer, folder: auth.business_id, mime_type });
     try {
       return await this.prisma.assets.create({
         data: {
@@ -40,7 +40,7 @@ export class AssetsService {
         select: assetSelect,
       });
     } catch (error) {
-      // Don't leave an orphaned file in Cloudinary if the row couldn't be saved.
+      // Don't leave an orphaned file in storage if the row couldn't be saved.
       await this.storage.remove(stored.public_id, stored.resource_type).catch(() => undefined);
       throw error;
     }
@@ -78,12 +78,12 @@ export class AssetsService {
     }
 
     // The row goes first (a business logo or cover pointing at it is cleared by the FK); a failed
-    // Cloudinary delete only leaves an unreachable file, which is logged.
+    // storage delete only leaves an unreachable file, which is logged.
     await this.prisma.assets.delete({
       where: { id: asset.id },
     });
     await this.storage.remove(asset.public_id, asset.resource_type).catch((error: unknown) => {
-      this.logger.error(`Failed to delete ${asset.public_id} from Cloudinary`, error as Error);
+      this.logger.error(`Failed to delete ${asset.public_id} from storage`, error as Error);
     });
   }
 }

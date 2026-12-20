@@ -1,0 +1,16 @@
+# The caddy service in docker-compose.prod.yml. It terminates HTTPS (certificates from
+# Let's Encrypt, renewed automatically) and hands everything to the web container, which
+# serves the app and proxies /api itself.
+# The site address is APP_URL from .env.production, e.g. https://app.example.com: its DNS
+# must point at this server, with ports 80 and 443 open, before the first start.
+
+{$APP_URL} {
+	reverse_proxy web:80
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+}
