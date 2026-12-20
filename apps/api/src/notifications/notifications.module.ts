@@ -8,6 +8,7 @@ import { NotificationStreamService } from './notification-stream.service.js';
 import { NotificationsController } from './notifications.controller.js';
 import { EmailProcessor } from './processors/email.processor.js';
 import { InAppProcessor } from './processors/in-app.processor.js';
+import { SmsProcessor, WhatsAppProcessor } from './processors/text-message.processor.js';
 
 /** Global: any feature can inject NotificationService to notify people. */
 @Global()
@@ -21,6 +22,8 @@ import { InAppProcessor } from './processors/in-app.processor.js';
     InAppNotificationsService,
     EmailProcessor,
     InAppProcessor,
+    SmsProcessor,
+    WhatsAppProcessor,
   ],
   exports: [NotificationService],
 })

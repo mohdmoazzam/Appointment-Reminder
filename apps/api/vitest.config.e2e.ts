@@ -18,6 +18,10 @@ export default defineConfig({
       CLOUDINARY_API_SECRET: 'test',
       // Never email the made-up test addresses, whatever .env says.
       MAIL_PROVIDER: 'log',
+      // Nor text the made-up phone numbers; reminder settings are the defaults the tests expect.
+      MESSAGING_PROVIDER: 'log',
+      REMINDER_OFFSETS_MINUTES: '1440,120',
+      REMINDER_CHANNELS: 'whatsapp,sms',
     },
   },
 });

@@ -15,7 +15,7 @@ import { NotificationChannelsForEvent } from '../enums.js';
 import { Helper } from '../helper.js';
 
 /**
- * The one way the app tells people things (emails, in-app notifications, later WhatsApp/SMS).
+ * The one way the app tells people things (emails, in-app notifications, WhatsApp/SMS).
  *
  * Flow:
  * 1. A feature calls queueNotification with an event, its payload and the recipients.
@@ -30,6 +30,7 @@ import { Helper } from '../helper.js';
  * 2. Add its payload to NotificationEventPayloadMap (common/dtos/notifications.dto.ts).
  * 3. Email: add a default template (is_default, type = the event) to email_templates in a migration.
  * 4. In-app: add its message to InAppNotificationMessageResolver (common/constants.ts).
+ *    SMS/WhatsApp: add its text to TextNotificationMessageResolver (common/constants.ts).
  * 5. Call queueNotification with a unique idempotency_key, e.g. `<event>:<record id>`.
  */
 @Injectable()
@@ -41,8 +42,10 @@ export class NotificationService {
     private readonly prisma: PrismaService,
     @InjectQueue(NOTIFICATION_QUEUES.email) emailQueue: Queue<NotificationJobData>,
     @InjectQueue(NOTIFICATION_QUEUES.in_app) inAppQueue: Queue<NotificationJobData>,
+    @InjectQueue(NOTIFICATION_QUEUES.sms) smsQueue: Queue<NotificationJobData>,
+    @InjectQueue(NOTIFICATION_QUEUES.whatsapp) whatsappQueue: Queue<NotificationJobData>,
   ) {
-    this.queues = { email: emailQueue, in_app: inAppQueue };
+    this.queues = { email: emailQueue, in_app: inAppQueue, sms: smsQueue, whatsapp: whatsappQueue };
   }
 
   async queueNotification<E extends NotificationEventType>(input: QueueNotificationInput<E>): Promise<QueuedNotification> {
@@ -92,7 +95,9 @@ export class NotificationService {
 
   /** One delivery per channel the event allows and recipient, skipped when it can't be sent. */
   private async planDeliveries<E extends NotificationEventType>(input: QueueNotificationInput<E>) {
-    const channels = NotificationChannelsForEvent[input.event];
+    const channels = NotificationChannelsForEvent[input.event].filter(
+      (channel) => !input.channels || input.channels.includes(channel),
+    );
     const recipients = dedupeRecipients(input.recipients);
 
     const userIds = recipients.flatMap((recipient) => (recipient.user_id ? [recipient.user_id] : []));
@@ -119,6 +124,7 @@ export class NotificationService {
           recipient_user_id: recipient.user_id ?? null,
           recipient_email: recipient.email ?? null,
           recipient_name: recipient.name ?? null,
+          recipient_phone: recipient.phone ?? null,
           status: (skipReason ? 'skipped' : 'queued') as notification_delivery_status,
           error: skipReason,
         };
@@ -141,6 +147,11 @@ export class NotificationService {
       case 'in_app':
         if (!business_id) return 'In-app notifications need a business_id';
         return recipient.user_id ? null : 'In-app notifications need a signed-in user (user_id)';
+      case 'sms':
+      case 'whatsapp':
+        if (!recipient.phone) return 'Recipient has no phone number';
+        // Twilio needs E.164; a number saved without its country code can't be dialled.
+        return /^\+\d{8,15}$/.test(recipient.phone) ? null : 'Phone number has no country code (+...)';
     }
   }
 
@@ -203,13 +214,13 @@ export class NotificationService {
 }
 
 /**
- * The same person listed twice (by user id or email) is notified once. Recipients with neither
- * are kept so their delivery is recorded as skipped.
+ * The same person listed twice (by user id, email or phone) is notified once. Recipients with
+ * none of them are kept so their delivery is recorded as skipped.
  */
 function dedupeRecipients(recipients: NotificationRecipient[]): NotificationRecipient[] {
   const seen = new Set<string>();
   return recipients.filter((recipient) => {
-    const key = recipient.user_id ?? recipient.email?.toLowerCase();
+    const key = recipient.user_id ?? recipient.email?.toLowerCase() ?? recipient.phone ?? undefined;
     if (!key) return true;
     if (seen.has(key)) return false;
     seen.add(key);

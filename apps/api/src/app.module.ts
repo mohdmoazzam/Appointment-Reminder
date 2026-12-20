@@ -10,6 +10,7 @@ import { AuthModule } from './auth/auth.module.js';
 import { BusinessModule } from './business/business.module.js';
 import { CryptoModule } from './common/crypto/crypto.module.js';
 import { MailModule } from './common/mail/mail.module.js';
+import { MessagingModule } from './common/messaging/messaging.module.js';
 import { PrismaModule } from './common/database/prisma.module.js';
 import { StorageModule } from './common/storage/storage.module.js';
 import { validateEnv, type AppConfigService } from './config/env.config.js';
@@ -39,6 +40,7 @@ import { UsersModule } from './users/users.module.js';
     CryptoModule,
     StorageModule,
     MailModule,
+    MessagingModule,
     NotificationsModule,
     HealthModule,
     AuthModule,
