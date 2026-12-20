@@ -13,6 +13,7 @@ const deliverySelect = {
   recipient_user_id: true,
   recipient_email: true,
   recipient_name: true,
+  recipient_phone: true,
   event: {
     select: {
       id: true,
@@ -30,6 +31,7 @@ export interface DeliveryToSend {
   recipient_user_id: string | null;
   recipient_email: string | null;
   recipient_name: string | null;
+  recipient_phone: string | null;
   event: {
     id: string;
     business_id: string | null;

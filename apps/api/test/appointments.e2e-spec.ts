@@ -1,11 +1,15 @@
 import { randomUUID } from 'node:crypto';
+import { getQueueToken } from '@nestjs/bullmq';
 import { Test, TestingModule } from '@nestjs/testing';
 import { INestApplication } from '@nestjs/common';
+import type { Queue } from 'bullmq';
 import dayjs from 'dayjs';
 import timezone from 'dayjs/plugin/timezone.js';
 import utc from 'dayjs/plugin/utc.js';
 import request from 'supertest';
 import { AppModule } from './../src/app.module.js';
+import { REMINDER_QUEUE } from './../src/common/constants.js';
+import type { AppointmentReminderJobData } from './../src/common/dtos/notifications.dto.js';
 import { PrismaService } from './../src/common/database/prisma.service.js';
 import { StorageService } from './../src/common/storage/storage.service.js';
 import { waitFor } from './wait-for.js';
@@ -169,6 +173,25 @@ describe('Appointments & online booking (e2e)', () => {
     const results = await Promise.all([bookFromDashboard(clinic, '11:00'), bookFromDashboard(clinic, '11:00')]);
     expect(results.map((r) => r.status).sort()).toEqual([201, 409]);
 
+    // Same on the public booking page: different customers racing for one slot, without
+    // picking a staff member, so the "try whoever is free" fallback is exercised too.
+    const bookOnline = (phone: string) =>
+      http()
+        .post(`/public/businesses/${clinic.slug}/appointments`)
+        .send({
+          service_id: clinic.serviceId,
+          starts_at: at(clinic.monday, '12:00'),
+          customer: { first_name: 'Racer', last_name: phone.slice(-2), phone },
+        });
+    const online = await Promise.all(['+91 90000 00001', '+91 90000 00002', '+91 90000 00003'].map(bookOnline));
+    expect(online.map((r) => r.status).sort()).toEqual([201, 409, 409]);
+    expect(online.find((r) => r.status === 409)!.body.message).toMatch(/no longer available|just booked/);
+    expect(
+      await prisma.appointments.count({
+        where: { staff_id: clinic.doctorId, starts_at: new Date(at(clinic.monday, '12:00')) },
+      }),
+    ).toBe(1);
+
     // The rule holds in the database itself, not only in the API.
     const existing = await prisma.appointments.findFirstOrThrow({ where: { staff_id: clinic.doctorId } });
     const { id: _id, created_at: _c, updated_at: _u, ...copy } = existing;
@@ -181,6 +204,54 @@ describe('Appointments & online booking (e2e)', () => {
         },
       }),
     ).rejects.toThrow(/appointments_no_overlap/);
+  });
+
+  it('sends WhatsApp and SMS reminders only while the appointment still stands', async () => {
+    const clinic = await setUpClinic();
+    const queue = app.get<Queue<AppointmentReminderJobData>>(getQueueToken(REMINDER_QUEUE));
+    const jobsFor = (id: string, startsAt: string) =>
+      Promise.all([1440, 120].map((offset) => queue.getJob(`${id}-${new Date(startsAt).getTime()}-${offset}`)));
+    const reminderDeliveries = () =>
+      prisma.notification_deliveries.findMany({
+        where: { event: { business_id: clinic.businessId, event: 'appointment_reminder' } },
+        orderBy: { channel: 'asc' },
+      });
+
+    // Booking schedules one delayed job per offset (24 h and 2 h before, the defaults).
+    const booked = await bookFromDashboard(clinic, '10:00').expect(201);
+    const id = booked.body.id as string;
+    const jobs = await jobsFor(id, booked.body.starts_at);
+    for (const [index, offset] of [1440, 120].entries()) {
+      const job = jobs[index]!;
+      expect(await job.isDelayed()).toBe(true);
+      const firesAt = job.timestamp + (job.delay ?? 0);
+      expect(Math.abs(firesAt - (new Date(booked.body.starts_at).getTime() - offset * 60_000))).toBeLessThan(5_000);
+    }
+
+    // When the 2 h job fires, the customer gets the reminder on both channels.
+    await jobs[1]!.promote();
+    const sent = await waitFor(async () => {
+      const rows = await reminderDeliveries();
+      return rows.length === 2 && rows.every((row) => row.status === 'sent') && rows;
+    });
+    expect(sent.map((row) => row.channel)).toEqual(['sms', 'whatsapp']);
+    expect(sent[0]).toMatchObject({ recipient_phone: '+919876543210', recipient_name: 'Priya Patient' });
+
+    // Rescheduling replaces the reminders; cancelling removes them.
+    const moved = await http()
+      .patch(`/appointments/${id}/reschedule`)
+      .auth(clinic.token, auth)
+      .send({ starts_at: at(clinic.monday, '11:00') })
+      .expect(200);
+    expect(await jobsFor(id, booked.body.starts_at)).toEqual([undefined, undefined]);
+    expect((await jobsFor(id, moved.body.starts_at)).every(Boolean)).toBe(true);
+    await http().post(`/appointments/${id}/status`).auth(clinic.token, auth).send({ status: 'cancelled' }).expect(200);
+    expect(await jobsFor(id, moved.body.starts_at)).toEqual([undefined, undefined]);
+
+    // A job left behind for a cancelled appointment sends nothing when it fires.
+    const leftover = await queue.add('reminder', { appointment_id: id, starts_at: moved.body.starts_at, offset_minutes: 120 });
+    await waitFor(async () => (await leftover.getState()) === 'completed');
+    expect(await reminderDeliveries()).toHaveLength(2);
   });
 
   it('respects working hours, closures and time off, unless the schedule is overridden', async () => {
