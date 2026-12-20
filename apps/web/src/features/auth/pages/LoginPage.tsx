@@ -33,7 +33,7 @@ export function LoginPage() {
       description="Welcome back. Sign in to manage your appointments."
       footer={
         <>
-          New to ShowUp?{' '}
+          New to BookWise?{' '}
           <Link to={paths.signup} className="font-medium text-brand-600 hover:text-brand-700">
             Create a business account
           </Link>
